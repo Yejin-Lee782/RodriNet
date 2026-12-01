@@ -73,7 +73,7 @@ class LoRATrainingConfig:
     trainable_modules: list[str] = field(default_factory=lambda: [
         "action_in_proj", "action_out_proj",  # Action projections
         "time_mlp_in", "time_mlp_out",        # Time embeddings (pi05)
-        "state_proj", "action_time_mlp_in", "action_time_mlp_out",  # pi0
+        "state_proj", "action_time_mlp_in", "action_time_mlp_out", "flow_residual_head", # pi0
     ])
 
     def get_attn_config(self) -> LoRAConfig:
@@ -293,6 +293,8 @@ def freeze_non_lora_params(model: nn.Module) -> tuple[int, int]:
     trainable_count = 0
 
     for name, param in model.named_parameters():
+        if "flow_residual_head" in name:
+            print(name, "requires_grad =", param.requires_grad)
         if "lora_" in name:
             param.requires_grad = True
             trainable_count += param.numel()

@@ -415,24 +415,94 @@ def train_loop(config: _config.TrainConfig):
     else:
         enable_gradient_checkpointing = False
         logging.info("Gradient checkpointing is not supported for this model")
+    #================================================================================================================================
+    # # Check if LoRA is enabled
+    # lora_enabled = hasattr(config, "lora_config") and config.lora_config is not None and config.lora_config.enabled
 
-    # Check if LoRA is enabled
-    lora_enabled = hasattr(config, "lora_config") and config.lora_config is not None and config.lora_config.enabled
+    # # Load weights from weight_loader if specified (for fine-tuning)
+    # if config.pytorch_weight_path is not None:
+    #     logging.info(f"Loading weights from: {config.pytorch_weight_path}")
 
-    # Load weights from weight_loader if specified (for fine-tuning)
+    #     model_path = os.path.join(config.pytorch_weight_path, "model.safetensors")
+    #     safetensors.torch.load_model(model, model_path)
+    #     logging.info(f"Loaded PyTorch weights from {config.pytorch_weight_path}")
+
+    # # Apply LoRA AFTER loading pretrained weights
+    # if lora_enabled:
+    #     logging.info("Applying LoRA adapters to model...")
+    #     frozen_count, trainable_count = lora_utils.apply_lora_to_pi0_pytorch(model, config.lora_config)
+    #     logging.info(f"LoRA applied: {trainable_count:,} trainable params, {frozen_count:,} frozen params")
+
+    # Check if LoRA is enabled.
+    lora_enabled = (
+        hasattr(config, "lora_config")
+        and config.lora_config is not None
+        and config.lora_config.enabled
+    )
+
+    # The baseline checkpoint already contains LoRA parameters.
+    # Therefore, create the LoRA modules before loading the checkpoint.
+    if lora_enabled:
+        logging.info("Applying LoRA adapters before loading weights...")
+        frozen_count, trainable_count = lora_utils.apply_lora_to_pi0_pytorch(
+            model,
+            config.lora_config,
+        )
+        logging.info(
+            f"LoRA applied: {trainable_count:,} trainable params, "
+            f"{frozen_count:,} frozen params"
+        )
+
+    # Load the existing LIBERO LoRA checkpoint.
     if config.pytorch_weight_path is not None:
         logging.info(f"Loading weights from: {config.pytorch_weight_path}")
 
-        model_path = os.path.join(config.pytorch_weight_path, "model.safetensors")
-        safetensors.torch.load_model(model, model_path)
+        model_path = os.path.join(
+            config.pytorch_weight_path,
+            "model.safetensors",
+        )
+
+        missing_keys, unexpected_keys = safetensors.torch.load_model(
+            model,
+            model_path,
+            strict=False,
+        )
+
+        logging.info(f"Missing checkpoint keys: {sorted(missing_keys)}")
+        logging.info(f"Unexpected checkpoint keys: {sorted(unexpected_keys)}")
         logging.info(f"Loaded PyTorch weights from {config.pytorch_weight_path}")
 
-    # Apply LoRA AFTER loading pretrained weights
-    if lora_enabled:
-        logging.info("Applying LoRA adapters to model...")
-        frozen_count, trainable_count = lora_utils.apply_lora_to_pi0_pytorch(model, config.lora_config)
-        logging.info(f"LoRA applied: {trainable_count:,} trainable params, {frozen_count:,} frozen params")
+    # First experiment: freeze the LIBERO LoRA policy and train only RodriNet.
+    for parameter in model.parameters():
+        parameter.requires_grad = False
 
+    for parameter in model.flow_residual_head.parameters():
+        parameter.requires_grad = True
+
+    trainable_names = [
+        name
+        for name, parameter in model.named_parameters()
+        if parameter.requires_grad
+    ]
+
+    unexpected_trainable = [
+        name
+        for name in trainable_names
+        if not name.startswith("flow_residual_head.")
+    ]
+
+    if unexpected_trainable:
+        raise RuntimeError(
+            "Only flow_residual_head should be trainable, but found: "
+            f"{unexpected_trainable[:20]}"
+        )
+
+    logging.info(
+        f"Residual-only training enabled: "
+        f"{len(trainable_names)} trainable parameter tensors"
+    )
+
+    # =============================================================================================================================
     # Log initial memory usage after model creation
     if is_main and torch.cuda.is_available():
         log_memory_usage(device, 0, "after_model_creation")
@@ -551,6 +621,40 @@ def train_loop(config: _config.TrainConfig):
 
             # Backward pass
             loss.backward()
+
+            # check =============================================
+            # Verify gradient propagation through the Rodrigues residual branch.
+            if global_step == 0 and is_main:
+                no_grad_names = []
+                selected_grad_norms = {}
+
+                for name, parameter in model.named_parameters():
+                    if not parameter.requires_grad:
+                        continue
+
+                    if parameter.grad is None:
+                        no_grad_names.append(name)
+                        continue
+
+                    if (
+                        "alpha_logit" in name
+                        or "residual_out" in name
+                        or "rodrigues_layer.kernel" in name
+                        or "joint_delta_out" in name
+                    ):
+                        selected_grad_norms[name] = float(
+                            parameter.grad.detach().float().norm().cpu()
+                        )
+
+                logging.info(
+                    f"Trainable parameters without gradients: {no_grad_names}"
+                )
+                logging.info(
+                    f"Selected RodriNet gradient norms: {selected_grad_norms}"
+                )
+
+            # =============================================
+            
 
             # Log memory usage after backward pass
             if global_step < 5 and is_main and torch.cuda.is_available():

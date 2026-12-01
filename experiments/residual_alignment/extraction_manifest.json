@@ -1,0 +1,21 @@
+{
+  "config_name": "pi05_libero_all_joint_rodrigues_pytorch",
+  "checkpoint": "/ssdg/spl_yejin/workspace/open_rod/checkpoints/pi05_libero_all_joint_rodrigues_pytorch/rodri_residual_30k_v1/30000",
+  "task_index": 0,
+  "episode_indices": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "selected_frames": 474,
+  "extracted_samples": 464,
+  "batches": 29,
+  "requested_batches": 50,
+  "effective_batches": 29,
+  "seed": 7,
+  "shuffle": false,
+  "held_out_verified": false,
+  "note": "Dataset comes from TrainConfig unless separately held out; metrics are flow-level."
+}

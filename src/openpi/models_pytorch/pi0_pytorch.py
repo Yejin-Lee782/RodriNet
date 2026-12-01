@@ -9,6 +9,7 @@ import torch.nn.functional as F  # noqa: N812
 import openpi.models.gemma as _gemma
 from openpi.models_pytorch.gemma_pytorch import PaliGemmaWithExpertModel
 import openpi.models_pytorch.preprocessing_pytorch as _preprocessing
+from openpi.models_pytorch.rodrigues.flow_residual_head import FlowResidualHead
 
 
 def get_safe_dtype(target_dtype, device_type):
@@ -97,14 +98,49 @@ class PI0Pytorch(nn.Module):
             precision=config.dtype,
         )
 
-        self.action_in_proj = nn.Linear(32, action_expert_config.width)
-        self.action_out_proj = nn.Linear(action_expert_config.width, 32)
+        self.action_in_proj = nn.Linear(
+                    config.action_dim,
+                    action_expert_config.width,
+                )
+        self.action_out_proj = nn.Linear(
+            action_expert_config.width,
+            config.action_dim,
+        )
+
+        # Example: serial 7-DoF Panda graph used by LIBERO.
+        # Confirm these indices against your robot graph definition.
+        link_parent = torch.tensor(
+            [-1, 0, 1, 2, 3, 4, 5, 6],
+            dtype=torch.long,
+        )
+
+        joint_parent = torch.tensor(
+            [0, 1, 2, 3, 4, 5, 6],
+            dtype=torch.long,
+        )
+
+        self.flow_residual_head = FlowResidualHead(
+            link_parent=link_parent,
+            joint_parent=joint_parent,
+            action_hidden_dim=action_expert_config.width,
+            action_dim=config.action_dim,  # normally 32
+            robot_action_dim=7,
+            num_layers=4,
+            link_channels=8,
+            joint_channels=1,
+            global_token_dim=256,
+            time_embed_dim=64,
+            attention_dim=256,
+            num_heads=8,
+            dropout=0.0,
+            initial_alpha=0.01,
+        )
 
         if self.pi05:
             self.time_mlp_in = nn.Linear(action_expert_config.width, action_expert_config.width)
             self.time_mlp_out = nn.Linear(action_expert_config.width, action_expert_config.width)
         else:
-            self.state_proj = nn.Linear(32, action_expert_config.width)
+            self.state_proj = nn.Linear(config.action_dim, action_expert_config.width)
             self.action_time_mlp_in = nn.Linear(2 * action_expert_config.width, action_expert_config.width)
             self.action_time_mlp_out = nn.Linear(action_expert_config.width, action_expert_config.width)
 
@@ -364,18 +400,107 @@ class PI0Pytorch(nn.Module):
         suffix_out = suffix_out[:, -self.config.action_horizon :]
         suffix_out = suffix_out.to(dtype=torch.float32)
 
-        # Apply gradient checkpointing to final action projection if enabled
         def action_out_proj_func(suffix_out):
             return self.action_out_proj(suffix_out)
 
-        v_t = self._apply_checkpoint(action_out_proj_func, suffix_out)
+        # Original π0/π0.5 flow velocity
+        v_theta = self._apply_checkpoint(
+            action_out_proj_func,
+            suffix_out,
+        )
 
-        return F.mse_loss(u_t, v_t, reduction="none")
+        # This must be the real 7-DoF arm joint state.
+        # Do not use observation.state[:, :7] unless you have verified that
+        # observation.state actually contains arm joint angles.
+        joint_state = observation.joint_state
+
+        residual_output = self.flow_residual_head(
+            noisy_actions=x_t,
+            timestep=time,
+            action_hidden=suffix_out.detach(),
+            joint_state=joint_state,
+        )
+
+        # =============================================================
+        # flow_residual = residual_output["flow_residual"]
+        # joint_delta_pred = residual_output["joint_delta_pred"]
+        # alpha = residual_output["alpha"]
+
+        # # Use detach only when training RodriNet while keeping the original
+        # # flow prediction fixed.
+        # v_t = v_theta.detach() + residual_output["alpha"] * residual_output["flow_residual"]
+        # #v_t = v_theta + residual_output["alpha"] * residual_output["flow_residual"]
+        # # If you want to jointly fine-tune both the Transformer and RodriNet, change:
+        # #v_t = v_theta + alpha * flow_residual
+
+        # flow_loss = F.mse_loss(
+        #     u_t,
+        #     v_t,
+        #     reduction="none",
+        # )
+        flow_residual = residual_output["flow_residual"]
+        joint_delta_pred = residual_output["joint_delta_pred"]
+        alpha = residual_output["alpha"]
+
+        # Baseline velocity
+        v_base = v_theta.detach()
+
+        # Residual correction
+        delta_v = alpha * flow_residual
+
+        # Corrected velocity
+        v_final = v_base + delta_v
+
+        # 기존 학습/평가 동작 유지
+        v_t = v_final
+
+        # ===============================================
+        # Residual Correction Alignment 데이터 저장
+        # ===============================================
+        if getattr(self, "save_alignment_data", False):
+            import numpy as np
+            from pathlib import Path
+
+            output_dir = Path(
+                "experiments/residual_alignment/eval_npz"
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+
+            if not hasattr(self, "_alignment_step"):
+                self._alignment_step = 0
+
+            np.savez_compressed(
+                output_dir / f"batch_{self._alignment_step:06d}.npz",
+                v_base=v_base.detach().float().cpu().numpy(),
+                delta_v=delta_v.detach().float().cpu().numpy(),
+                v_final=v_final.detach().float().cpu().numpy(),
+                v_target=u_t.detach().float().cpu().numpy(),
+                time=time.detach().float().cpu().numpy(),
+                joint_state=joint_state.detach().float().cpu().numpy(),
+            )
+
+            self._alignment_step += 1
+
+        # 기존 flow matching loss
+        flow_loss = F.mse_loss(
+            u_t,
+            v_t,
+            reduction="none",
+        )
+
+        # ==============================================================
+        return flow_loss
 
     @torch.no_grad()
     def sample_actions(self, device, observation, noise=None, num_steps=10) -> Tensor:
         """Do a full inference forward and compute the action (batch_size x num_steps x num_motors)"""
         bsize = observation.state.shape[0]
+
+        joint_state = observation.joint_state.to(
+        device=device,
+        dtype=torch.float32,
+        )
+
         if noise is None:
             actions_shape = (bsize, self.config.action_horizon, self.config.action_dim)
             noise = self.sample_noise(actions_shape, device)
@@ -407,6 +532,7 @@ class PI0Pytorch(nn.Module):
             expanded_time = time.expand(bsize)
             v_t = self.denoise_step(
                 state,
+                joint_state,
                 prefix_pad_masks,
                 past_key_values,
                 x_t,
@@ -421,6 +547,7 @@ class PI0Pytorch(nn.Module):
     def denoise_step(
         self,
         state,
+        joint_state,
         prefix_pad_masks,
         past_key_values,
         x_t,
@@ -458,4 +585,19 @@ class PI0Pytorch(nn.Module):
         suffix_out = outputs_embeds[1]
         suffix_out = suffix_out[:, -self.config.action_horizon :]
         suffix_out = suffix_out.to(dtype=torch.float32)
-        return self.action_out_proj(suffix_out)
+
+        v_theta = self.action_out_proj(suffix_out)
+
+        residual_output = self.flow_residual_head(
+            noisy_actions=x_t,
+            timestep=timestep,
+            action_hidden=suffix_out,
+            joint_state=joint_state,
+        )
+
+        flow_residual = residual_output["flow_residual"]
+        alpha = residual_output["alpha"]
+
+        v_t = v_theta + alpha * flow_residual
+
+        return v_t

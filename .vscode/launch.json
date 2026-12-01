@@ -1,0 +1,40 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "RodriNet: PRO position",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "/ssdg/spl_yejin/workspace/open_rod/examples/libero/main_pro.py",
+      "python": "/ssdg/spl_yejin/workspace/openpi_lora/examples/libero/.venv/bin/python",
+      "cwd": "/ssdg/spl_yejin/workspace/open_rod",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "4"
+      },
+      "args": [
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000",
+        "--libero-pro-root",
+        "/ssdg/spl_yejin/workspace/openpi_lora/LIBERO-PRO",
+        "--task-suite-name",
+        "libero_object",
+        "--perturbation",
+        "position",
+        "--model-tag",
+        "rodri",
+        "--num-trials-per-task",
+        "3",
+        "--replan-steps",
+        "5",
+        "--seed",
+        "7",
+        "--task-filters",
+        "bbq_sauce",
+      ]
+    }
+  ]
+}

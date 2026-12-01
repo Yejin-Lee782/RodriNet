@@ -306,6 +306,7 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
                         "observation/image": "image",
                         "observation/wrist_image": "wrist_image",
                         "observation/state": "state",
+                        "joint_state": "joint_state",
                         "actions": "actions",
                         "prompt": "prompt",
                     }
@@ -805,6 +806,159 @@ _CONFIGS = [
             train_vision_encoder=True,   # Train vision encoder (JAX-consistent)
         ),
     ),
+    # ====================================================================================
+    TrainConfig(
+        name="pi05_libero_all_joint_rodrigues_pytorch",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=10,
+            discrete_state_input=False,
+            paligemma_variant="gemma_2b",
+            action_expert_variant="gemma_300m",
+        ),
+        data=LeRobotLiberoDataConfig(
+            repo_id="local/libero_all_joint_128_v1",
+            assets=AssetsConfig(
+                assets_dir=(
+                    "/ssdg/spl_yejin/workspace/openpi_lora/checkpoints/"
+                    "pi05_libero_all_joint_baseline_pytorch/"
+                    "pi05_libero_all_joint_baseline_pytorch/30000/assets"
+                ),
+                asset_id="local/libero_all_joint_128_v1",
+            ),
+            base_config=DataConfig(prompt_from_task=True),
+            extra_delta_transform=False,
+        ),
+        batch_size=16,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=1e-4,
+            decay_steps=30_000,
+            decay_lr=1e-5,
+        ),
+        optimizer=_optimizer.AdamW(
+            clip_gradient_norm=1.0,
+        ),
+        ema_decay=None,
+        pytorch_weight_path=(
+            "/ssdg/spl_yejin/workspace/openpi_lora/checkpoints/"
+            "pi05_libero_all_joint_baseline_pytorch/"
+            "pi05_libero_all_joint_baseline_pytorch/30000"
+        ),
+        num_train_steps=30_000,
+        lora_config=lora_pytorch.LoRATrainingConfig(
+            enabled=True,
+            attn_rank=16,
+            ffn_rank=16,
+            attn_alpha=16.0,
+            ffn_alpha=16.0,
+            use_rslora=False,
+            dropout=0.0,
+            apply_to="all",
+            train_non_lora_layers=True,
+            train_vision_encoder=False,
+            trainable_modules=[
+                "flow_residual_head",
+            ],
+        ),
+    ),
+    TrainConfig(
+        name="pirod_libero_lora_pytorch",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=10,
+            discrete_state_input=False,
+            # Use standard variants - LoRA will be applied dynamically
+            paligemma_variant="gemma_2b",
+            action_expert_variant="gemma_300m",
+        ),
+        data=LeRobotLiberoDataConfig(
+            repo_id="local/libero_spatial_joint_128",
+            assets=AssetsConfig(
+                assets_dir=(
+                    "/ssdg/spl_yejin/workspace/openpi_lora/checkpoints/"
+                    "pi05_libero_all_joint_baseline_pytorch/"
+                    "pi05_libero_all_joint_baseline_pytorch/30000/assets"
+                ),
+                asset_id="local/libero_all_joint_128_v1",
+            ),
+            base_config=DataConfig(prompt_from_task=True),
+            extra_delta_transform=False,
+        ),
+        batch_size=16,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=1e-4,  # Higher LR for LoRA
+            decay_steps=30_000,
+            decay_lr=1e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=None,  # Disable EMA for LoRA training
+        pytorch_weight_path="/path/to/your/pytorch_weight_path",
+        num_train_steps=30_000,
+        # PyTorch LoRA configuration
+        lora_config=lora_pytorch.LoRATrainingConfig(
+            enabled=True,
+            attn_rank=16,        # LoRA rank for attention layers
+            ffn_rank=16,         # LoRA rank for FFN layers
+            attn_alpha=16.0,     # LoRA alpha for attention
+            ffn_alpha=16.0,      # LoRA alpha for FFN
+            use_rslora=False,    # Use rank-stabilized LoRA
+            dropout=0.0,
+            apply_to="all",      # Apply to both PaliGemma and Expert
+            train_non_lora_layers=True,  # Also train action projections
+            train_vision_encoder=True,   # Train vision encoder (JAX-consistent)
+        ),
+    ),
+    TrainConfig(
+            name="pi05_libero_all_joint_baseline_pytorch",
+            model=pi0_config.Pi0Config(
+                pi05=True,
+                action_horizon=10,
+                discrete_state_input=False,
+                # Use standard variants - LoRA will be applied dynamically
+                paligemma_variant="gemma_2b",
+                action_expert_variant="gemma_300m",
+            ),
+            data=LeRobotLiberoDataConfig(
+                repo_id="local/libero_all_joint_128_v1",
+                assets=AssetsConfig(
+                    assets_dir=(
+                        "/ssdg/spl_yejin/workspace/openpi_lora/checkpoints/"
+                        "pi05_libero_all_joint_baseline_pytorch/"
+                        "pi05_libero_all_joint_baseline_pytorch/30000/assets"
+                    ),
+                    asset_id="local/libero_all_joint_128_v1",
+                ),
+                base_config=DataConfig(prompt_from_task=True),
+                extra_delta_transform=False,
+            ),
+            batch_size=16,
+            lr_schedule=_optimizer.CosineDecaySchedule(
+                warmup_steps=1_000,
+                peak_lr=1e-4,  # Higher LR for LoRA
+                decay_steps=30_000,
+                decay_lr=1e-5,
+            ),
+            optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+            ema_decay=None,  # Disable EMA for LoRA training
+            pytorch_weight_path="/path/to/your/pytorch_weight_path",
+            num_train_steps=30_000,
+            # PyTorch LoRA configuration
+            lora_config=lora_pytorch.LoRATrainingConfig(
+                enabled=True,
+                attn_rank=16,        # LoRA rank for attention layers
+                ffn_rank=16,         # LoRA rank for FFN layers
+                attn_alpha=16.0,     # LoRA alpha for attention
+                ffn_alpha=16.0,      # LoRA alpha for FFN
+                use_rslora=False,    # Use rank-stabilized LoRA
+                dropout=0.0,
+                apply_to="all",      # Apply to both PaliGemma and Expert
+                train_non_lora_layers=True,  # Also train action projections
+                train_vision_encoder=True,   # Train vision encoder (JAX-consistent)
+            ),
+        ),
+    
     #
     # Fine-tuning Aloha configs.
     #

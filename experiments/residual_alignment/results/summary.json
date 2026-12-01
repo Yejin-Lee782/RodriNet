@@ -1,0 +1,13 @@
+{
+  "n_samples": 464,
+  "mean_alignment": 0.06289866884327734,
+  "median_alignment": 0.06239030601268105,
+  "positive_alignment_fraction": 0.603448275862069,
+  "improved_fraction": 0.5883620689655172,
+  "mean_base_mse": 0.11493696331157773,
+  "mean_final_mse": 0.11479847657827363,
+  "mean_error_reduction": 0.00013848673330410296,
+  "mean_residual_rms": 0.004994038200899224,
+  "zero_residual_fraction": 0.0,
+  "undefined_alignment_count": 0
+}

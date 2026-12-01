@@ -13,7 +13,9 @@ def make_libero_example() -> dict:
         "observation/state": np.random.rand(8),
         "observation/image": np.random.randint(256, size=(224, 224, 3), dtype=np.uint8),
         "observation/wrist_image": np.random.randint(256, size=(224, 224, 3), dtype=np.uint8),
+        "joint_state": np.zeros(7, dtype=np.float32),
         "prompt": "do something",
+        
     }
 
 
@@ -79,6 +81,12 @@ class LiberoInputs(transforms.DataTransformFn):
         # stored in "prompt"; the output dict always needs to have the key "prompt").
         if "prompt" in data:
             inputs["prompt"] = data["prompt"]
+
+        if "joint_state" in data:
+            inputs["joint_state"] = np.asarray(
+                data["joint_state"],
+                dtype=np.float32,
+            )
 
         return inputs
 
